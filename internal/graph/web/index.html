@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>klupko</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<canvas id="graph"></canvas>
+<header id="bar">
+  <span class="brand">klupko</span>
+  <input id="search" type="search" placeholder="Search notes  /" autocomplete="off" spellcheck="false">
+  <label title="Show only notes around the focused note"><input type="checkbox" id="local"> Local</label>
+  <select id="depth" title="Local graph depth">
+    <option value="1">depth 1</option>
+    <option value="2" selected>depth 2</option>
+    <option value="3">depth 3</option>
+  </select>
+  <label><input type="checkbox" id="unresolved" checked> Unresolved</label>
+  <label><input type="checkbox" id="orphans" checked> Orphans</label>
+  <label><input type="checkbox" id="tags" checked> Tag colors</label>
+  <span id="status"></span>
+</header>
+<script src="app.js"></script>
+</body>
+</html>
