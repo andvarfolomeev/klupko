@@ -204,38 +204,7 @@ const excerptLines = 30
 // excerpt returns the part of a note a link points to, for previews.
 func excerpt(n *vault.Note, l *vault.Link) string {
 	lines := strings.Split(n.Text, "\n")
-	from, to := 0, len(lines)
-	switch {
-	case l.Block != "":
-		if b, ok := n.FindBlock(l.Block); ok {
-			from, to = b.Range.Start.Line, b.Range.Start.Line+1
-			// A block id on its own line marks the paragraph above.
-			if strings.TrimSpace(lines[from]) == "^"+b.ID {
-				for from > 0 && strings.TrimSpace(lines[from-1]) != "" {
-					from--
-				}
-			}
-		}
-	case l.Heading != "":
-		if h, ok := n.FindHeading(l.Heading); ok {
-			from = h.Range.Start.Line
-			for _, o := range n.Headings {
-				if o.Range.Start.Line > from && o.Level <= h.Level {
-					to = o.Range.Start.Line
-					break
-				}
-			}
-		}
-	default:
-		if len(lines) > 0 && strings.TrimSpace(lines[0]) == "---" {
-			for i := 1; i < len(lines); i++ {
-				if t := strings.TrimSpace(lines[i]); t == "---" || t == "..." {
-					from = i + 1
-					break
-				}
-			}
-		}
-	}
+	from, to, _ := n.Section(l.Heading, l.Block)
 	if to-from > excerptLines {
 		to = from + excerptLines
 	}

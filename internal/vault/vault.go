@@ -341,3 +341,56 @@ func (v *Vault) Tags() map[string][]string {
 	}
 	return out
 }
+
+// Section returns the line range [from, to) of the part of the note a link points to:
+// the block with the given id, the heading with its subsections, or, when both are
+// empty, the whole note without front matter. ok is false if the heading or block
+// does not exist; the range is then the whole note.
+func (n *Note) Section(heading, block string) (from, to int, ok bool) {
+	lines := strings.Split(n.Text, "\n")
+	from, to = 0, len(lines)
+	switch {
+	case block != "":
+		b, found := n.FindBlock(block)
+		if !found {
+			return from, to, false
+		}
+		from, to = b.Range.Start.Line, b.Range.Start.Line+1
+		// A block id on its own line marks the paragraph above.
+		if strings.TrimSpace(lines[from]) == "^"+b.ID {
+			for from > 0 && strings.TrimSpace(lines[from-1]) != "" {
+				from--
+			}
+		}
+	case heading != "":
+		h, found := n.FindHeading(heading)
+		if !found {
+			return from, to, false
+		}
+		from = h.Range.Start.Line
+		for _, o := range n.Headings {
+			if o.Range.Start.Line > from && o.Level <= h.Level {
+				to = o.Range.Start.Line
+				break
+			}
+		}
+	default:
+		from = FrontMatterLines(n.Text)
+	}
+	return from, to, true
+}
+
+// FrontMatterLines is the number of lines taken by YAML front matter at the start
+// of text, delimiters included; 0 if there is none.
+func FrontMatterLines(text string) int {
+	lines := strings.SplitN(text, "\n", 2)
+	if strings.TrimSpace(lines[0]) != "---" || len(lines) < 2 {
+		return 0
+	}
+	for i, l := range strings.Split(lines[1], "\n") {
+		if t := strings.TrimSpace(l); t == "---" || t == "..." {
+			return i + 2
+		}
+	}
+	return 0
+}
