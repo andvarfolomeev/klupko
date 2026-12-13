@@ -71,6 +71,8 @@ canvas.dragging { cursor: grabbing; }
 #bar label { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); cursor: pointer; }
 #bar label:hover { color: var(--fg); }
 #bar input[type=checkbox] { margin: 0; accent-color: var(--accent); }
+#bar a { color: var(--muted); text-decoration: none; }
+#bar a:hover { color: var(--fg); }
 
 #search, #depth {
   font: inherit;

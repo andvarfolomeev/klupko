@@ -6,6 +6,8 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	neturl "net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -24,7 +26,7 @@ func testSnapshot() Snapshot {
 }
 
 func TestGraph(t *testing.T) {
-	ts := httptest.NewServer(New(testSnapshot, nil).handler())
+	ts := httptest.NewServer(New(Config{Graph: testSnapshot}).handler())
 	defer ts.Close()
 
 	res, err := http.Get(ts.URL + "/api/graph")
@@ -45,7 +47,7 @@ func TestGraph(t *testing.T) {
 }
 
 func TestGraphEmpty(t *testing.T) {
-	ts := httptest.NewServer(New(func() Snapshot { return Snapshot{} }, nil).handler())
+	ts := httptest.NewServer(New(Config{Graph: func() Snapshot { return Snapshot{} }}).handler())
 	defer ts.Close()
 
 	res, err := http.Get(ts.URL + "/api/graph")
@@ -60,7 +62,7 @@ func TestGraphEmpty(t *testing.T) {
 }
 
 func TestIndex(t *testing.T) {
-	ts := httptest.NewServer(New(testSnapshot, nil).handler())
+	ts := httptest.NewServer(New(Config{Graph: testSnapshot}).handler())
 	defer ts.Close()
 
 	for _, path := range []string{"/", "/?focus=a.md", "/app.js", "/style.css"} {
@@ -84,11 +86,11 @@ func TestOpen(t *testing.T) {
 		mu     sync.Mutex
 		opened []string
 	)
-	s := New(testSnapshot, func(id string) {
+	s := New(Config{Graph: testSnapshot, Open: func(id string) {
 		mu.Lock()
 		opened = append(opened, id)
 		mu.Unlock()
-	})
+	}})
 	ts := httptest.NewServer(s.handler())
 	defer ts.Close()
 
@@ -123,7 +125,7 @@ func TestOpen(t *testing.T) {
 }
 
 func TestForeignHost(t *testing.T) {
-	ts := httptest.NewServer(New(testSnapshot, nil).handler())
+	ts := httptest.NewServer(New(Config{Graph: testSnapshot}).handler())
 	defer ts.Close()
 
 	req, _ := http.NewRequest("GET", ts.URL+"/api/graph", nil)
@@ -178,7 +180,7 @@ func next(t *testing.T, ch <-chan sse) sse {
 }
 
 func TestEvents(t *testing.T) {
-	s := New(testSnapshot, nil)
+	s := New(Config{Graph: testSnapshot})
 	s.Changed() // before any client: no-op, must not panic
 	s.Focus("a.md")
 
@@ -236,5 +238,101 @@ func TestEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range ch { // stream must end after Close
+	}
+}
+
+func TestPreviewAndFile(t *testing.T) {
+	dir := t.TempDir()
+	img := dir + "/pic.png"
+	if err := os.WriteFile(img, []byte("\x89PNG fake"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var opened []string
+	s := New(Config{
+		Preview: func(doc string) (Page, error) {
+			if doc != "file:///a.md" {
+				return Page{}, ErrNotFound
+			}
+			return Page{Doc: doc, Title: "A", HTML: "<p>hi</p>"}, nil
+		},
+		OpenDoc: func(doc string) error { opened = append(opened, doc); return nil },
+		File:    func(p string) (string, bool) { return p, p == img },
+	})
+	ts := httptest.NewServer(s.handler())
+	defer ts.Close()
+
+	get := func(path string, hdr ...string) (*http.Response, string) {
+		t.Helper()
+		req, _ := http.NewRequest("GET", ts.URL+path, nil)
+		for i := 0; i+1 < len(hdr); i += 2 {
+			req.Header.Set(hdr[i], hdr[i+1])
+		}
+		res, err := http.DefaultTransport.RoundTrip(req) // no transparent gzip
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res, string(b)
+	}
+
+	res, body := get("/api/preview?doc=" + neturl.QueryEscape("file:///a.md"))
+	var page Page
+	if res.StatusCode != 200 || json.Unmarshal([]byte(body), &page) != nil || page.HTML != "<p>hi</p>" {
+		t.Fatalf("preview: %d %s", res.StatusCode, body)
+	}
+	if res, _ := get("/api/preview?doc=file:///b.md"); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("unknown doc: %d", res.StatusCode)
+	}
+
+	if res, body := get("/file?path=" + neturl.QueryEscape(img)); res.StatusCode != 200 || body != "\x89PNG fake" || res.Header.Get("Cache-Control") != "no-cache" {
+		t.Fatalf("file: %d %q %v", res.StatusCode, body, res.Header)
+	}
+	if res, _ := get("/file?path=" + neturl.QueryEscape(dir+"/other.png")); res.StatusCode != http.StatusNotFound {
+		t.Fatalf("refused file: %d", res.StatusCode)
+	}
+
+	// Vendored scripts are stored gzipped and served either way.
+	res, body = get("/vendor/katex/katex.min.js", "Accept-Encoding", "gzip")
+	if res.StatusCode != 200 || res.Header.Get("Content-Encoding") != "gzip" || !strings.HasPrefix(res.Header.Get("Content-Type"), "text/javascript") {
+		t.Fatalf("gzip asset: %d %v", res.StatusCode, res.Header)
+	}
+	res, body = get("/vendor/katex/katex.min.js")
+	if res.StatusCode != 200 || res.Header.Get("Content-Encoding") != "" || !strings.Contains(body, "katex") {
+		t.Fatalf("plain asset: %d %v", res.StatusCode, res.Header)
+	}
+	if res, body := get("/preview.html"); res.StatusCode != 200 || !strings.Contains(body, "preview.js") {
+		t.Fatalf("preview page: %d", res.StatusCode)
+	}
+
+	r, err := http.Post(ts.URL+"/api/open", "application/json", strings.NewReader(`{"doc":"file:///a.md"}`))
+	if err != nil || r.StatusCode != http.StatusNoContent || len(opened) != 1 || opened[0] != "file:///a.md" {
+		t.Fatalf("open doc: %v %v %v", r, err, opened)
+	}
+}
+
+func TestCursorEvent(t *testing.T) {
+	s := New(Config{})
+	s.Cursor("file:///a.md", 3)
+	url, err := s.Start()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	res, err := http.Get(url + "events")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	ch := make(chan sse, 16)
+	go readEvents(res.Body, ch)
+	next(t, ch) // focus
+	if ev := next(t, ch); ev != (sse{"cursor", `{"doc":"file:///a.md","line":3}`}) {
+		t.Fatalf("initial cursor = %+v", ev)
+	}
+	s.Cursor("file:///a.md", 3) // unchanged: no event
+	s.Cursor("file:///b.md", -1)
+	if ev := next(t, ch); ev != (sse{"cursor", `{"doc":"file:///b.md","line":-1}`}) {
+		t.Fatalf("cursor = %+v", ev)
 	}
 }

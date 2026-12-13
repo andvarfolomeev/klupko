@@ -1,19 +1,25 @@
-// Package web serves the browser views of the vault, for now the live note graph.
+// Package web serves the browser views of the vault: the live note graph and
+// the markdown preview.
 //
-// The server listens on loopback only. The page fetches /api/graph, keeps a
-// Server-Sent Events stream on /events for "changed" and "focus"
-// notifications, and posts to /api/open when the user clicks a note.
+// The server listens on loopback only. Pages keep a Server-Sent Events stream
+// on /events for "changed" (refetch), "focus" (the note the editor is in, for
+// the graph) and "cursor" (the document and line the editor is at, for the
+// preview), and post to /api/open to show a note in the editor.
 package web
 
 import (
+	"compress/gzip"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"mime"
 	"net"
 	"net/http"
+	"os"
+	"path"
 	"strings"
 	"sync"
 	"time"
@@ -23,7 +29,7 @@ import (
 var webFS embed.FS
 
 const (
-	debounce  = 200 * time.Millisecond
+	debounce  = 120 * time.Millisecond
 	keepalive = 15 * time.Second
 )
 
@@ -47,31 +53,48 @@ type Snapshot struct {
 	Edges []Edge `json:"edges"`
 }
 
+// Page is a rendered document for the preview.
+type Page struct {
+	Doc   string `json:"doc"`   // document URI
+	Title string `json:"title"` // for the tab
+	Path  string `json:"path"`  // for the header: vault path or file path
+	HTML  string `json:"html"`
+}
+
+// ErrNotFound is returned by Config.Preview for documents it does not know.
+var ErrNotFound = errors.New("document not found")
+
+// Config connects the server to the language server. All functions may be
+// called concurrently; any of them may be nil.
+type Config struct {
+	Graph   func() Snapshot                // the graph, on every request
+	Open    func(id string)                // a graph node was clicked
+	Preview func(doc string) (Page, error) // render a document by URI
+	OpenDoc func(doc string) error         // a link in the preview was clicked
+	// File returns the file system path to serve for a /file request, and
+	// whether it may be served at all.
+	File func(p string) (string, bool)
+}
+
 type event struct{ name, data string }
 
-// Server is the graph HTTP server. The zero value is not usable; call New.
+// Server is the web server. The zero value is not usable; call New.
 type Server struct {
-	snapshot func() Snapshot
-	open     func(id string)
+	cfg Config
 
 	mu      sync.Mutex
 	srv     *http.Server
 	url     string
 	closed  bool
 	focus   string
+	cursor  string // last "cursor" event data
 	clients map[chan event]struct{}
 	pending *time.Timer
 }
 
-// New creates a server. snapshot is called on every graph request and must be
-// safe to call concurrently. open is called with the node ID when the user
-// clicks a resolved node in the browser.
-func New(snapshot func() Snapshot, open func(id string)) *Server {
-	return &Server{
-		snapshot: snapshot,
-		open:     open,
-		clients:  make(map[chan event]struct{}),
-	}
+// New creates a server.
+func New(cfg Config) *Server {
+	return &Server{cfg: cfg, clients: make(map[chan event]struct{})}
 }
 
 // Start listens on 127.0.0.1 at a random free port and returns the base URL,
@@ -83,11 +106,11 @@ func (s *Server) Start() (string, error) {
 		return s.url, nil
 	}
 	if s.closed {
-		return "", errors.New("graph: server closed")
+		return "", errors.New("web: server closed")
 	}
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
-		return "", fmt.Errorf("graph: listen: %w", err)
+		return "", fmt.Errorf("web: listen: %w", err)
 	}
 	s.srv = &http.Server{Handler: s.handler(), ReadHeaderTimeout: 10 * time.Second}
 	s.url = "http://" + ln.Addr().String() + "/"
@@ -95,7 +118,7 @@ func (s *Server) Start() (string, error) {
 	return s.url, nil
 }
 
-// Changed tells connected browsers that the graph changed so they refetch it.
+// Changed tells connected browsers that notes changed so they refetch.
 // Calls are coalesced: at most one notification per debounce interval.
 // It is a no-op when no browser is connected.
 func (s *Server) Changed() {
@@ -122,6 +145,22 @@ func (s *Server) Focus(id string) {
 	}
 	s.focus = id
 	s.broadcast(event{"focus", id})
+}
+
+// Cursor tells browsers which document the editor is in and on which line
+// (zero-based; -1 if unknown). The last value is sent to newly connected browsers.
+func (s *Server) Cursor(doc string, line int) {
+	b, _ := json.Marshal(struct {
+		Doc  string `json:"doc"`
+		Line int    `json:"line"`
+	}{doc, line})
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cursor == string(b) {
+		return
+	}
+	s.cursor = string(b)
+	s.broadcast(event{"cursor", s.cursor})
 }
 
 // Close shuts down the HTTP server and disconnects all browsers.
@@ -161,10 +200,44 @@ func (s *Server) handler() http.Handler {
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/graph", s.handleGraph)
+	mux.HandleFunc("GET /api/preview", s.handlePreview)
 	mux.HandleFunc("POST /api/open", s.handleOpen)
 	mux.HandleFunc("GET /events", s.handleEvents)
-	mux.Handle("GET /", http.FileServerFS(static))
+	mux.HandleFunc("GET /file", s.handleFile)
+	mux.Handle("GET /", staticHandler(static))
 	return localOnly(mux)
+}
+
+// staticHandler serves the embedded pages. A file stored as name.gz is served
+// for name, compressed when the browser accepts it.
+func staticHandler(static fs.FS) http.Handler {
+	files := http.FileServerFS(static)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(path.Clean(r.URL.Path), "/")
+		f, err := static.Open(name + ".gz")
+		if err != nil {
+			files.ServeHTTP(w, r)
+			return
+		}
+		defer f.Close()
+		if ct := mime.TypeByExtension(path.Ext(name)); ct != "" {
+			w.Header().Set("Content-Type", ct)
+		}
+		// The assets are versioned with the binary.
+		w.Header().Set("Cache-Control", "max-age=86400")
+		w.Header().Set("Vary", "Accept-Encoding")
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			w.Header().Set("Content-Encoding", "gzip")
+			_, _ = io.Copy(w, f)
+			return
+		}
+		zr, err := gzip.NewReader(f)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		_, _ = io.Copy(w, zr)
+	})
 }
 
 // localOnly rejects requests whose Host is not a loopback name, which guards
@@ -185,16 +258,67 @@ func localOnly(next http.Handler) http.Handler {
 	})
 }
 
+func writeJSON(w http.ResponseWriter, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(v)
+}
+
 func (s *Server) handleGraph(w http.ResponseWriter, _ *http.Request) {
-	snap := s.snapshot()
+	var snap Snapshot
+	if s.cfg.Graph != nil {
+		snap = s.cfg.Graph()
+	}
 	if snap.Nodes == nil {
 		snap.Nodes = []Node{}
 	}
 	if snap.Edges == nil {
 		snap.Edges = []Edge{}
 	}
-	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(snap)
+	writeJSON(w, snap)
+}
+
+func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
+	doc := r.URL.Query().Get("doc")
+	if doc == "" || s.cfg.Preview == nil {
+		http.Error(w, "no document", http.StatusBadRequest)
+		return
+	}
+	page, err := s.cfg.Preview(doc)
+	switch {
+	case errors.Is(err, ErrNotFound):
+		http.Error(w, err.Error(), http.StatusNotFound)
+	case err != nil:
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	default:
+		writeJSON(w, page)
+	}
+}
+
+func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
+	p, ok := "", false
+	if s.cfg.File != nil {
+		p, ok = s.cfg.File(r.URL.Query().Get("path"))
+	}
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || st.IsDir() {
+		http.NotFound(w, r)
+		return
+	}
+	// Revalidate, so edited images show up, but let the browser keep a copy.
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Content-Security-Policy", "sandbox")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	http.ServeContent(w, r, st.Name(), st.ModTime(), f)
 }
 
 func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
@@ -204,18 +328,26 @@ func (s *Server) handleOpen(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		ID string `json:"id"`
+		ID  string `json:"id"`  // graph node
+		Doc string `json:"doc"` // document URI
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64<<10)).Decode(&req); err != nil {
 		http.Error(w, "bad request", http.StatusBadRequest)
 		return
 	}
-	if req.ID == "" || strings.HasPrefix(req.ID, "?") {
+	switch {
+	case req.Doc != "":
+		if s.cfg.OpenDoc != nil {
+			if err := s.cfg.OpenDoc(req.Doc); err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+		}
+	case req.ID == "" || strings.HasPrefix(req.ID, "?"):
 		http.Error(w, "not a note", http.StatusBadRequest)
 		return
-	}
-	if s.open != nil {
-		s.open(req.ID)
+	case s.cfg.Open != nil:
+		s.cfg.Open(req.ID)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -234,7 +366,7 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.clients[ch] = struct{}{}
-	focus := s.focus
+	focus, cursor := s.focus, s.cursor
 	s.mu.Unlock()
 	defer func() {
 		s.mu.Lock()
@@ -249,6 +381,9 @@ func (s *Server) handleEvents(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprint(w, "retry: 1000\n\n")
 	writeEvent(w, event{"focus", focus})
+	if cursor != "" {
+		writeEvent(w, event{"cursor", cursor})
+	}
 	flusher.Flush()
 
 	tick := time.NewTicker(keepalive)

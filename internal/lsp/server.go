@@ -240,7 +240,7 @@ func (s *Server) initialize(p *InitializeParams) (any, error) {
 		log.Printf("load %s: %v", root, err)
 	}
 	s.vault = v
-	s.web = web.New(s.graphSnapshot, s.openInEditor)
+	s.web = web.New(web.Config{Graph: s.graphSnapshot, Open: s.openInEditor})
 	s.mu.Lock()
 	s.settings.DailyFormat = cmp(s.settings.DailyFormat, "2006-01-02")
 	s.mu.Unlock()
