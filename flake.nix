@@ -21,7 +21,7 @@
           pname = "klupko";
           inherit version;
           src = self;
-          vendorHash = "sha256-g+yaVIx4jxpAQ/+WrGKxhVeliYx7nLQe/zsGpxV4Fn4=";
+          vendorHash = "sha256-hl8OwpvbU8q0PgD7iksp3ktnen9cFkwIo1YzJOJeMtI=";
           subPackages = [ "cmd/klupko" ];
           env.CGO_ENABLED = 0;
           ldflags = [ "-s" "-w" ];
