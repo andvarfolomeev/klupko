@@ -18,6 +18,7 @@ It works with existing Obsidian vaults: links are resolved the same way (by name
 | Links are updated when files or folders are renamed in the editor | `workspace/willRenameFiles` |
 | Create a note for a broken link; extract the selection into a new note; convert between `[[wikilinks]]` and `[markdown](links.md)` | `textDocument/codeAction` |
 | Graph in the browser, live, following the note you are in; click a node to open it | `klupko.graph` command |
+| Preview in the browser, live as you type, following the editor and scrolling with the cursor: wikilinks, embeds, callouts, tags, Mermaid diagrams, KaTeX math; also for markdown files outside the vault | `klupko.preview` command |
 | Daily notes | `klupko.daily` command |
 
 ### Commands
@@ -25,9 +26,12 @@ It works with existing Obsidian vaults: links are resolved the same way (by name
 | Command | Arguments |
 |---|---|
 | `klupko.graph` | optional document URI to focus |
+| `klupko.preview` | optional document URI to show first |
 | `klupko.daily` | optional day offset: `0` today, `-1` yesterday, `1` tomorrow |
 | `klupko.createNote` | note name or vault path |
 | `klupko.reindex` | |
+
+The preview renders the note from the editor buffer, so unsaved changes show up as you type. Notes in the vault follow Obsidian: line breaks are kept, `[[links]]` and `![[embeds]]` resolve across the vault. Other markdown files open in the editor are rendered as plain markdown; their relative links and images are taken from their folder. Raw HTML in notes is not rendered.
 
 ### Settings (`initializationOptions`)
 
@@ -82,10 +86,11 @@ local function klupko(command, args)
   if client then client:exec_cmd({ title = command, command = command, arguments = args }) end
 end
 vim.keymap.set('n', '<leader>ng', function() klupko('klupko.graph', { vim.uri_from_bufnr(0) }) end)
+vim.keymap.set('n', '<leader>np', function() klupko('klupko.preview', { vim.uri_from_bufnr(0) }) end)
 vim.keymap.set('n', '<leader>nd', function() klupko('klupko.daily', { 0 }) end)
 ```
 
-The graph follows the cursor through `documentHighlight`; to have it called on cursor move:
+The graph and the preview follow the cursor through `documentHighlight`; to have it called on cursor move:
 
 ```lua
 vim.api.nvim_create_autocmd('CursorHold', { pattern = '*.md', callback = function() vim.lsp.buf.document_highlight() end })
@@ -112,7 +117,9 @@ The toolchain comes from [devenv](https://devenv.sh): `devenv shell`, then `go t
 ```
 cmd/klupko       entry point (LSP over stdio)
 internal/vault   parsing and the index: notes, links, headings, blocks, tags, link resolution
+internal/render  markdown to HTML for the preview (goldmark plus Obsidian syntax)
 internal/lsp     JSON-RPC and the LSP handlers
-internal/graph   HTTP server and the browser graph (SSE for live updates)
+internal/web     HTTP server, the browser graph and preview (SSE for live updates);
+                 web/vendor holds Mermaid and KaTeX, see VERSIONS there
 testdata/vault   sample vault used by tests
 ```

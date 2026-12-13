@@ -11,8 +11,8 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/andvarfolomeev/klupko/internal/web"
 	"github.com/andvarfolomeev/klupko/internal/vault"
+	"github.com/andvarfolomeev/klupko/internal/web"
 )
 
 const Version = "0.1.0"
@@ -24,7 +24,8 @@ type Server struct {
 	web   *web.Server
 
 	mu       sync.Mutex
-	open     map[string]bool // Rel of documents open in the editor
+	open     map[string]bool   // Rel of documents open in the editor
+	outside  map[string]string // path -> text of markdown documents open in the editor outside the vault
 	settings Settings
 
 	resourceOps  map[string]bool
@@ -41,7 +42,7 @@ type Settings struct {
 
 // Serve runs the server until the client exits.
 func Serve(r io.Reader, w io.Writer) error {
-	s := &Server{conn: newConn(r, w), open: map[string]bool{}}
+	s := &Server{conn: newConn(r, w), open: map[string]bool{}, outside: map[string]string{}}
 	defer s.conn.closePending()
 	for {
 		m, err := s.conn.read()
@@ -143,7 +144,10 @@ func (s *Server) handleNotification(method string, raw json.RawMessage) {
 				s.mu.Unlock()
 				s.vault.Set(rel, p.TextDocument.Text)
 				s.changed(rel)
+			} else {
+				s.setOutside(p.TextDocument.URI, p.TextDocument.Text)
 			}
+			s.web.Cursor(normURI(p.TextDocument.URI), -1)
 		}
 	case "textDocument/didChange":
 		var p DidChangeParams
@@ -151,6 +155,8 @@ func (s *Server) handleNotification(method string, raw json.RawMessage) {
 			if rel, ok := s.rel(p.TextDocument.URI); ok {
 				s.vault.Set(rel, p.ContentChanges[len(p.ContentChanges)-1].Text)
 				s.changed(rel)
+			} else {
+				s.updateOutside(p.TextDocument.URI, p.ContentChanges[len(p.ContentChanges)-1].Text)
 			}
 		}
 	case "textDocument/didSave":
@@ -159,6 +165,8 @@ func (s *Server) handleNotification(method string, raw json.RawMessage) {
 			if rel, ok := s.rel(p.TextDocument.URI); ok {
 				s.vault.Set(rel, *p.Text)
 				s.changed(rel)
+			} else {
+				s.updateOutside(p.TextDocument.URI, *p.Text)
 			}
 		}
 	case "textDocument/didClose":
@@ -172,6 +180,8 @@ func (s *Server) handleNotification(method string, raw json.RawMessage) {
 				s.vault.Reload(rel)
 				s.publish(rel)
 				s.changed("")
+			} else {
+				s.closeOutside(p.TextDocument.URI)
 			}
 		}
 	case "workspace/didChangeWatchedFiles":
@@ -240,7 +250,13 @@ func (s *Server) initialize(p *InitializeParams) (any, error) {
 		log.Printf("load %s: %v", root, err)
 	}
 	s.vault = v
-	s.web = web.New(web.Config{Graph: s.graphSnapshot, Open: s.openInEditor})
+	s.web = web.New(web.Config{
+		Graph:   s.graphSnapshot,
+		Open:    s.openInEditor,
+		Preview: s.preview,
+		OpenDoc: s.openDoc,
+		File:    s.servedFile,
+	})
 	s.mu.Lock()
 	s.settings.DailyFormat = cmp(s.settings.DailyFormat, "2006-01-02")
 	s.mu.Unlock()

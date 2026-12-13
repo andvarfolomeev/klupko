@@ -18,12 +18,15 @@ import (
 
 const (
 	cmdGraph      = "klupko.graph"      // [uri?] open the graph in a browser, focused on uri
+	cmdPreview    = "klupko.preview"    // [uri?] open the markdown preview in a browser, following the editor
 	cmdDaily      = "klupko.daily"      // [offsetDays?] open or create a daily note
 	cmdCreateNote = "klupko.createNote" // [name] create a note and open it
 	cmdReindex    = "klupko.reindex"    // re-read the whole vault from disk
 )
 
-func commandNames() []string { return []string{cmdGraph, cmdDaily, cmdCreateNote, cmdReindex} }
+func commandNames() []string {
+	return []string{cmdGraph, cmdPreview, cmdDaily, cmdCreateNote, cmdReindex}
+}
 
 func (s *Server) executeCommand(p *struct {
 	Command   string            `json:"command"`
@@ -39,6 +42,8 @@ func (s *Server) executeCommand(p *struct {
 	switch p.Command {
 	case cmdGraph:
 		return s.openGraph(str(0))
+	case cmdPreview:
+		return s.openPreview(str(0))
 	case cmdDaily:
 		var days int
 		if len(p.Arguments) > 0 {
@@ -70,6 +75,27 @@ func (s *Server) openGraph(uri string) (any, error) {
 		s.web.Focus(rel)
 		u += "?focus=" + url.QueryEscape(rel)
 	}
+	s.browse(u, "graph")
+	return u, nil
+}
+
+func (s *Server) openPreview(uri string) (any, error) {
+	base, err := s.web.Start()
+	if err != nil {
+		return nil, err
+	}
+	u := base + "preview.html"
+	if uri != "" {
+		uri = normURI(uri)
+		s.web.Cursor(uri, -1)
+		u += "?doc=" + url.QueryEscape(uri)
+	}
+	s.browse(u, "preview")
+	return u, nil
+}
+
+// browse opens u in a browser, through the editor if it can.
+func (s *Server) browse(u, what string) {
 	if s.showDocument {
 		go func() {
 			if err := s.conn.call("window/showDocument", map[string]any{"uri": u, "external": true}, nil); err != nil {
@@ -77,9 +103,8 @@ func (s *Server) openGraph(uri string) (any, error) {
 			}
 		}()
 	} else if err := openBrowser(u); err != nil {
-		s.showMessage(3, "klupko graph: "+u)
+		s.showMessage(3, "klupko "+what+": "+u)
 	}
-	return u, nil
 }
 
 func openBrowser(u string) error {

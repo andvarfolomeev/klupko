@@ -143,6 +143,7 @@ func (s *Server) unresolvedLocations(target string) []Location {
 }
 
 func (s *Server) hover(p *TextDocumentPositionParams) (any, error) {
+	s.web.Cursor(normURI(p.TextDocument.URI), p.Position.Line)
 	c, ok := s.at(*p)
 	if !ok {
 		return nil, nil
@@ -324,6 +325,7 @@ func (s *Server) documentLink(p *struct {
 }
 
 func (s *Server) documentHighlight(p *TextDocumentPositionParams) (any, error) {
+	s.web.Cursor(normURI(p.TextDocument.URI), p.Position.Line)
 	c, ok := s.at(*p)
 	out := []DocumentHighlight{}
 	if !ok {
