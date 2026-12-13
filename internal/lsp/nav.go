@@ -147,7 +147,7 @@ func (s *Server) hover(p *TextDocumentPositionParams) (any, error) {
 	if !ok {
 		return nil, nil
 	}
-	s.graph.Focus(c.note.Rel)
+	s.web.Focus(c.note.Rel)
 	switch {
 	case c.link != nil:
 		t := s.resolve(c.note.Rel, c.link)
@@ -329,7 +329,7 @@ func (s *Server) documentHighlight(p *TextDocumentPositionParams) (any, error) {
 	if !ok {
 		return out, nil
 	}
-	s.graph.Focus(c.note.Rel)
+	s.web.Focus(c.note.Rel)
 	switch {
 	case c.link != nil:
 		want := s.vault.Resolve(c.note.Rel, c.link.Target).Rel

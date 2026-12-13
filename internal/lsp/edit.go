@@ -269,7 +269,7 @@ func (s *Server) codeAction(p *codeActionParams) (any, error) {
 	if !ok || n == nil {
 		return actions, nil
 	}
-	s.graph.Focus(rel)
+	s.web.Focus(rel)
 
 	overlaps := func(r Range) bool {
 		return r.Contains(p.Range.Start) || r.Contains(p.Range.End) || p.Range.Contains(r.Start)

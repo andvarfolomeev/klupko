@@ -11,7 +11,7 @@ import (
 	"path/filepath"
 	"sync"
 
-	"github.com/andvarfolomeev/klupko/internal/graph"
+	"github.com/andvarfolomeev/klupko/internal/web"
 	"github.com/andvarfolomeev/klupko/internal/vault"
 )
 
@@ -21,7 +21,7 @@ const Version = "0.1.0"
 type Server struct {
 	conn  *conn
 	vault *vault.Vault
-	graph *graph.Server
+	web   *web.Server
 
 	mu       sync.Mutex
 	open     map[string]bool // Rel of documents open in the editor
@@ -56,8 +56,8 @@ func Serve(r io.Reader, w io.Writer) error {
 		}
 		if m.ID == nil {
 			if m.Method == "exit" {
-				if s.graph != nil {
-					s.graph.Close()
+				if s.web != nil {
+					s.web.Close()
 				}
 				return nil
 			}
@@ -240,7 +240,7 @@ func (s *Server) initialize(p *InitializeParams) (any, error) {
 		log.Printf("load %s: %v", root, err)
 	}
 	s.vault = v
-	s.graph = graph.New(s.graphSnapshot, s.openInEditor)
+	s.web = web.New(s.graphSnapshot, s.openInEditor)
 	s.mu.Lock()
 	s.settings.DailyFormat = cmp(s.settings.DailyFormat, "2006-01-02")
 	s.mu.Unlock()
@@ -334,9 +334,9 @@ func (s *Server) changed(focus string) {
 	for _, rel := range open {
 		s.publish(rel)
 	}
-	s.graph.Changed()
+	s.web.Changed()
 	if focus != "" {
-		s.graph.Focus(focus)
+		s.web.Focus(focus)
 	}
 }
 

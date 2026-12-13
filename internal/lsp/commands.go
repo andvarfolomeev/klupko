@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/andvarfolomeev/klupko/internal/graph"
+	"github.com/andvarfolomeev/klupko/internal/web"
 )
 
 const (
@@ -61,13 +61,13 @@ func (s *Server) executeCommand(p *struct {
 }
 
 func (s *Server) openGraph(uri string) (any, error) {
-	base, err := s.graph.Start()
+	base, err := s.web.Start()
 	if err != nil {
 		return nil, err
 	}
 	u := base
 	if rel, ok := s.rel(uri); ok {
-		s.graph.Focus(rel)
+		s.web.Focus(rel)
 		u += "?focus=" + url.QueryEscape(rel)
 	}
 	if s.showDocument {
@@ -125,8 +125,8 @@ func (s *Server) openNote(rel, initial string) (any, error) {
 	return s.uri(rel), nil
 }
 
-func (s *Server) graphSnapshot() graph.Snapshot {
-	var snap graph.Snapshot
+func (s *Server) graphSnapshot() web.Snapshot {
+	var snap web.Snapshot
 	unresolved := map[string]bool{}
 	for _, n := range s.vault.Notes() {
 		tags := []string{}
@@ -137,7 +137,7 @@ func (s *Server) graphSnapshot() graph.Snapshot {
 				tags = append(tags, t.Name)
 			}
 		}
-		snap.Nodes = append(snap.Nodes, graph.Node{ID: n.Rel, Name: n.Name(), Tags: tags})
+		snap.Nodes = append(snap.Nodes, web.Node{ID: n.Rel, Name: n.Name(), Tags: tags})
 		edges := map[string]bool{}
 		for _, l := range n.Links {
 			if l.Target == "" {
@@ -149,14 +149,14 @@ func (s *Server) graphSnapshot() graph.Snapshot {
 				to = "?" + strings.ToLower(l.Target)
 				if !unresolved[to] {
 					unresolved[to] = true
-					snap.Nodes = append(snap.Nodes, graph.Node{ID: to, Name: l.Target, Unresolved: true, Tags: []string{}})
+					snap.Nodes = append(snap.Nodes, web.Node{ID: to, Name: l.Target, Unresolved: true, Tags: []string{}})
 				}
 			case s.vault.Note(to) == nil:
 				continue // attachments are not in the graph
 			}
 			if to != n.Rel && !edges[to] {
 				edges[to] = true
-				snap.Edges = append(snap.Edges, graph.Edge{Source: n.Rel, Target: to})
+				snap.Edges = append(snap.Edges, web.Edge{Source: n.Rel, Target: to})
 			}
 		}
 	}

@@ -1,9 +1,9 @@
-// Package graph serves a live, browser-based view of the note graph.
+// Package web serves the browser views of the vault, for now the live note graph.
 //
 // The server listens on loopback only. The page fetches /api/graph, keeps a
 // Server-Sent Events stream on /events for "changed" and "focus"
 // notifications, and posts to /api/open when the user clicks a note.
-package graph
+package web
 
 import (
 	"embed"
